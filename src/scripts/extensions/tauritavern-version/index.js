@@ -19,7 +19,7 @@ import { getActiveIosPolicyCapabilities } from '../../tauritavern/ios-policy.js'
 const MODULE_NAME = 'tauritavern-version';
 const LINKS = Object.freeze({
     authorName: 'Darkatse',
-    repositoryUrl: 'https://github.com/Darkatse/TauriTavern',
+    repositoryUrl: 'https://github.com/miek20/TauriTavern',
     discordUrl: 'https://discord.gg/hn57aFGe8h',
     telegramUrl: 'https://t.me/TauriTavern',
 });
