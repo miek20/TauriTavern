@@ -247,13 +247,35 @@ function registerDrawerParking(manager, { panelId, parkedSelector, pinnedSelecto
         }
     };
 
+    /**
+     * A theme can move a whole panel into its own workspace. Park only while the
+     * parked root still sits where this adapter left it, that is, next to its own
+     * anchor; anything else belongs to someone else and must stay connected.
+     *
+     * @returns {boolean} Whether the parked root is still ours to detach.
+     */
+    const isParkedRootInPlace = () => {
+        if (!anchor.parentNode) {
+            return false;
+        }
+        // The root is anchored directly after `anchor` while we own its position.
+        return parkedRoot.previousSibling === anchor;
+    };
+
     /** @param {string} reason */
     const dehydrate = (reason) => {
-        if (pinned) {
-            pinned.park();
-        }
         if (!parkedRoot.isConnected) {
             return;
+        }
+        if (!isParkedRootInPlace()) {
+            // A theme reparented the panel. Parking the pinned ranges would pull
+            // their contents into our hidden anchor zone, and removing the root
+            // would empty the theme's workspace, so leave the whole subtree alone.
+            console.debug(`PanelParking(${panelId}): skipped ${reason}; the panel was reparented`);
+            return;
+        }
+        if (pinned) {
+            pinned.park();
         }
         parkedRoot.remove();
     };
