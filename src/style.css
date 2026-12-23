@@ -5984,7 +5984,11 @@ body:not(.caption) .mes_img_caption {
     transition-timing-function: var(--tt-drawer-easing);
 }
 
-.drawer-content.closedDrawer {
+/* A UI theme can move a panel out of #top-settings-holder and host it in its own
+   workspace. The panel keeps its closedDrawer class, so an unscoped clip would
+   collapse it to zero height wherever it now lives. Scope the hidden state to
+   panels that are still inside the holder. */
+#top-settings-holder .drawer-content.closedDrawer {
     clip-path: var(--tt-drawer-hidden-clip);
     translate: var(--tt-drawer-hidden-translate);
 }
