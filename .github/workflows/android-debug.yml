@@ -90,29 +90,61 @@ jobs:
       - name: Enable HTTP access for mobile bundle
         run: ./scripts/ci/configure-mobile-http.sh enable android
 
-      # app/build.gradle.kts builds its "release" signing config at configuration
-      # time and casts each property with `as String`, so a missing
-      # keystore.properties fails every Gradle task, assembleDebug included, with
-      # an NPE. A throwaway keystore satisfies that block; debug APKs still carry
-      # the standard Android debug signature.
-      - name: Provide placeholder signing config
+      # A fresh GitHub runner has no ~/.android/debug.keystore, so Gradle would
+      # generate a different debug key on every run and each build would refuse to
+      # install over the previous one. Two consequences:
+      #   1. app/build.gradle.kts builds its release signingConfig at configuration
+      #      time and casts each property with `as String`, so a missing
+      #      keystore.properties fails every task, assembleDebug included, with NPE.
+      #   2. The debug variant needs a stable key to keep installing over itself.
+      # A keystore from ANDROID_KEY_* secrets serves both: it satisfies the release
+      # block, and signingConfig below signs debug with the same key. Only the
+      # keyAlias/password/storeFile entries are read by Gradle, so the file alone
+      # decides the identity of every build this workflow produces.
+      - name: Restore signing key
+        shell: bash
+        env:
+          ANDROID_KEY_BASE64: ${{ secrets.ANDROID_KEY_BASE64 }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          : "${ANDROID_KEY_BASE64:?ANDROID_KEY_BASE64 secret is missing}"
+          : "${ANDROID_KEY_ALIAS:?ANDROID_KEY_ALIAS secret is missing}"
+          : "${ANDROID_KEY_PASSWORD:?ANDROID_KEY_PASSWORD secret is missing}"
+          gen_dir=src-tauri/crates/tauritavern/gen/android
+          umask 077
+          printf '%s' "$ANDROID_KEY_BASE64" | base64 -d > "$RUNNER_TEMP/fork.jks"
+          {
+            echo "keyAlias=$ANDROID_KEY_ALIAS"
+            echo "password=$ANDROID_KEY_PASSWORD"
+            echo "storeFile=$RUNNER_TEMP/fork.jks"
+          } > "$gen_dir/keystore.properties"
+
+      # Sign the debug variant with the restored key as well. Without this the
+      # debug build would fall back to the runner's throwaway debug key and the
+      # APK would not install over the previous one.
+      - name: Sign debug builds with the fork key
         shell: bash
         run: |
           set -euo pipefail
-          gen_dir=src-tauri/crates/tauritavern/gen/android
-          keytool -genkeypair -v \
-            -keystore "${{ runner.temp }}/debug-placeholder.jks" \
-            -storetype JKS \
-            -storepass placeholder \
-            -keypass placeholder \
-            -alias placeholder \
-            -keyalg RSA -keysize 2048 -validity 1 \
-            -dname "CN=TauriTavern Fork Debug"
-          {
-            echo "keyAlias=placeholder"
-            echo "password=placeholder"
-            echo "storeFile=${{ runner.temp }}/debug-placeholder.jks"
-          } > "$gen_dir/keystore.properties"
+          file=src-tauri/crates/tauritavern/gen/android/app/build.gradle.kts
+          python3 - "$file" <<'PY'
+          import re
+          import sys
+
+          path = sys.argv[1]
+          source = open(path, encoding="utf-8").read()
+          marker = 'getByName("debug") {'
+          if marker not in source:
+              raise SystemExit("debug buildType block not found")
+          if "signingConfig = signingConfigs.getByName(\"release\")" in source.split(marker, 1)[1].split("getByName(\"release\")", 1)[0]:
+              raise SystemExit("debug buildType already signed")
+          patched = source.replace(marker, marker + '\n            signingConfig = signingConfigs.getByName("release")', 1)
+          open(path, "w", encoding="utf-8").write(patched)
+          print("debug buildType now uses the release signing config")
+          PY
+          grep -n -A2 'getByName("debug") {' "$file" | head -5
 
       # Gradle cannot be invoked directly here: gen/android/settings.gradle applies
       # tauri.settings.gradle and app/build.gradle.kts applies tauri.build.gradle.kts,
