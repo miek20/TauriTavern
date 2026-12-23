@@ -92,9 +92,9 @@ jobs:
 
       # app/build.gradle.kts builds its "release" signing config at configuration
       # time and casts each property with `as String`, so a missing
-      # keystore.properties fails every task, including assembleDebug, with an NPE.
-      # A throwaway keystore satisfies that block; debug APKs are still signed with
-      # the standard Android debug key, not this one.
+      # keystore.properties fails every Gradle task, assembleDebug included, with
+      # an NPE. A throwaway keystore satisfies that block; debug APKs still carry
+      # the standard Android debug signature.
       - name: Provide placeholder signing config
         shell: bash
         run: |
@@ -114,26 +114,22 @@ jobs:
             echo "storeFile=${{ runner.temp }}/debug-placeholder.jks"
           } > "$gen_dir/keystore.properties"
 
+      # Gradle cannot be invoked directly here: gen/android/settings.gradle applies
+      # tauri.settings.gradle and app/build.gradle.kts applies tauri.build.gradle.kts,
+      # and the Tauri CLI generates both. tauri-action runs the CLI, which prepares
+      # the project before Gradle starts.
       - name: Build debug APK
+        uses: tauri-apps/tauri-action@v1
         env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
-        run: |
-          cd src-tauri/crates/tauritavern/gen/android
-          ./gradlew assembleDebug --no-daemon
-
-      - name: Locate APK
-        id: apk
-        shell: bash
-        run: |
-          set -euo pipefail
-          apk=$(find src-tauri/crates/tauritavern/gen/android -type f -name '*.apk' -path '*debug*' | head -n 1)
-          test -n "$apk" || { echo "No debug APK produced" >&2; exit 1; }
-          echo "path=$apk" >> "$GITHUB_OUTPUT"
-          ls -lh "$apk"
-
-      - uses: actions/upload-artifact@v7
         with:
-          name: TauriTavern-debug-apk
-          path: ${{ steps.apk.outputs.path }}
-          if-no-files-found: error
-          retention-days: 30
+          projectPath: src-tauri/crates/tauritavern
+          tauriScript: node ../../../scripts/tauri-app.mjs
+          mobile: android
+          args: --debug --apk --target aarch64
+          uploadWorkflowArtifacts: true
+          uploadPlainBinary: true
+          uploadUpdaterJson: false
+          uploadUpdaterSignatures: false
+          workflowArtifactNamePattern: 'TauriTavern-debug-[platform]-[arch]-[bundle]'
