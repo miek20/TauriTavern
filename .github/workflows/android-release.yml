@@ -1,0 +1,221 @@
+name: Android Release APK
+
+# Personal fork release workflow: builds a signed arm64 release APK using the
+# ANDROID_KEY_* secrets and publishes it as a GitHub Release.
+# Derived from android-debug.yml and the mobile job in stable-release.yml.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag (leave empty for v<version>-fork.<YYYYMMDD>-<sha7>)
+        required: false
+        type: string
+      prerelease:
+        description: Mark the GitHub Release as a prerelease
+        required: false
+        default: false
+        type: boolean
+  push:
+    tags:
+      - 'v*-fork*'
+      - 'fork-*'
+
+concurrency:
+  group: android-release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  TAURITAVERN_BUILD_BRANCH: fork
+  TAURITAVERN_BUILD_REVISION: ${{ github.sha }}
+
+jobs:
+  android-release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Resolve release metadata
+        id: release
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT_NAME" == "push" ]]; then
+            tag="$REF_NAME"
+            prerelease="false"
+          elif [[ -n "$INPUT_TAG" ]]; then
+            tag="$INPUT_TAG"
+            prerelease="${INPUT_PRERELEASE:-false}"
+          else
+            version=$(jq -r '.version' package.json)
+            date_part=$(date -u +'%Y%m%d')
+            sha7="${GITHUB_SHA:0:7}"
+            tag="v${version}-fork.${date_part}-${sha7}"
+            prerelease="${INPUT_PRERELEASE:-false}"
+          fi
+
+          if [[ ! "$tag" =~ ^[A-Za-z0-9._+-]+$ ]]; then
+            echo "Invalid release tag: $tag" >&2
+            exit 1
+          fi
+
+          {
+            echo "tag=$tag"
+            echo "prerelease=$prerelease"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Install Android host dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libglib2.0-dev libgtk-3-dev libwebkit2gtk-4.1-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Setup JDK
+        uses: actions/setup-java@v5
+        with:
+          java-version: "21"
+          distribution: temurin
+          cache: gradle
+          cache-dependency-path: |
+            src-tauri/crates/tauritavern/gen/android/**/*.gradle*
+            src-tauri/crates/tauritavern/gen/android/**/gradle-wrapper.properties
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: platform-tools
+
+      - name: Setup Android NDK
+        id: setup-ndk
+        uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: r29
+          link-to-sdk: true
+
+      - name: Configure Android compiler
+        shell: bash
+        env:
+          ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+        run: |
+          toolchain="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          sysroot="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+          {
+            echo "AR_aarch64_linux_android=$toolchain/llvm-ar"
+            echo "CC_aarch64_linux_android=$toolchain/aarch64-linux-android24-clang"
+            echo "BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android=--sysroot=$sysroot"
+          } >> "$GITHUB_ENV"
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "src-tauri -> target"
+          shared-key: android-release
+
+      - uses: pnpm/setup@v2
+        with:
+          runtime: node@22
+          cache: true
+          install: false
+
+      - run: pnpm install --frozen-lockfile
+
+      # Keep HTTP access enabled in release builds so the app can reach local or
+      # self-hosted HTTP backends, matching upstream Android release builds.
+      - name: Enable HTTP access for mobile bundle
+        run: ./scripts/ci/configure-mobile-http.sh enable android
+
+      - name: Restore signing key
+        shell: bash
+        env:
+          ANDROID_KEY_BASE64: ${{ secrets.ANDROID_KEY_BASE64 }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          : "${ANDROID_KEY_BASE64:?ANDROID_KEY_BASE64 secret is missing}"
+          : "${ANDROID_KEY_ALIAS:?ANDROID_KEY_ALIAS secret is missing}"
+          : "${ANDROID_KEY_PASSWORD:?ANDROID_KEY_PASSWORD secret is missing}"
+          gen_dir=src-tauri/crates/tauritavern/gen/android
+          umask 077
+          printf '%s' "$ANDROID_KEY_BASE64" | base64 -d > "$RUNNER_TEMP/fork.jks"
+          {
+            echo "keyAlias=$ANDROID_KEY_ALIAS"
+            echo "password=$ANDROID_KEY_PASSWORD"
+            echo "storeFile=$RUNNER_TEMP/fork.jks"
+          } > "$gen_dir/keystore.properties"
+
+      # Gradle cannot be invoked directly here: gen/android/settings.gradle applies
+      # tauri.settings.gradle and app/build.gradle.kts applies tauri.build.gradle.kts,
+      # and the Tauri CLI generates both. tauri-action runs the CLI, which prepares
+      # the project before Gradle starts.
+      - name: Build release APK
+        uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+        with:
+          projectPath: src-tauri/crates/tauritavern
+          tauriScript: node ../../../scripts/tauri-app.mjs
+          mobile: android
+          args: --apk --split-per-abi --target aarch64
+          uploadWorkflowArtifacts: true
+          uploadPlainBinary: true
+          uploadUpdaterJson: false
+          uploadUpdaterSignatures: false
+          workflowArtifactNamePattern: 'TauriTavern-${{ steps.release.outputs.tag }}-[platform]-[arch]-[bundle]'
+
+      - name: Publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+          PRERELEASE: ${{ steps.release.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          apk_dir="src-tauri/crates/tauritavern/gen/android/app/build/outputs/apk"
+          mapfile -t apks < <(
+            find "$apk_dir" -type f -path '*/release/*.apk' ! -name '*-unsigned.apk' | sort
+          )
+          if [[ "${#apks[@]}" -ne 1 ]]; then
+            echo "Expected exactly one signed release APK in $apk_dir, found ${#apks[@]}:" >&2
+            printf '  %s\n' "${apks[@]}" >&2
+            exit 1
+          fi
+
+          asset_path="$RUNNER_TEMP/TauriTavern-${RELEASE_TAG}-android-arm64-v8a.apk"
+          cp "${apks[0]}" "$asset_path"
+          ls -lh "$asset_path"
+
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "$asset_path" \
+              --repo "$GITHUB_REPOSITORY" \
+              --clobber
+          else
+            args=(
+              release create "$RELEASE_TAG" "$asset_path"
+              --repo "$GITHUB_REPOSITORY"
+              --title "TauriTavern Fork $RELEASE_TAG"
+              --generate-notes
+            )
+            if ! gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG" >/dev/null 2>&1; then
+              args+=(--target "$GITHUB_SHA")
+            fi
+            if [[ "$PRERELEASE" == "true" ]]; then
+              args+=(--prerelease)
+            fi
+            gh "${args[@]}"
+          fi
