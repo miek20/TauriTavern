@@ -1,0 +1,139 @@
+name: Android Debug APK
+
+# Personal fork helper: builds an unsigned-by-release debug APK for arm64 Android.
+# Derived from the mobile job in canary-release.yml, minus release metadata,
+# signing and publishing. No repository secrets are required.
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: android-debug-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  TAURITAVERN_BUILD_BRANCH: fork
+  TAURITAVERN_BUILD_REVISION: ${{ github.sha }}
+
+jobs:
+  android-debug:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Install Android host dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libglib2.0-dev libgtk-3-dev libwebkit2gtk-4.1-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Setup JDK
+        uses: actions/setup-java@v5
+        with:
+          java-version: "21"
+          distribution: temurin
+          cache: gradle
+          cache-dependency-path: |
+            src-tauri/crates/tauritavern/gen/android/**/*.gradle*
+            src-tauri/crates/tauritavern/gen/android/**/gradle-wrapper.properties
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: platform-tools
+
+      - name: Setup Android NDK
+        id: setup-ndk
+        uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: r29
+          link-to-sdk: true
+
+      - name: Configure Android compiler
+        shell: bash
+        env:
+          ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+        run: |
+          toolchain="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          sysroot="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+          {
+            echo "AR_aarch64_linux_android=$toolchain/llvm-ar"
+            echo "CC_aarch64_linux_android=$toolchain/aarch64-linux-android24-clang"
+            echo "BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android=--sysroot=$sysroot"
+          } >> "$GITHUB_ENV"
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "src-tauri -> target"
+          shared-key: android-debug
+
+      - uses: pnpm/setup@v2
+        with:
+          runtime: node@22
+          cache: true
+          install: false
+
+      - run: pnpm install --frozen-lockfile
+
+      # The release pipeline flips mobile HTTP access on for bundle builds. Debug
+      # keeps the same transport policy so a local build behaves like the release.
+      - name: Enable HTTP access for mobile bundle
+        run: ./scripts/ci/configure-mobile-http.sh enable android
+
+      # app/build.gradle.kts builds its "release" signing config at configuration
+      # time and casts each property with `as String`, so a missing
+      # keystore.properties fails every task, including assembleDebug, with an NPE.
+      # A throwaway keystore satisfies that block; debug APKs are still signed with
+      # the standard Android debug key, not this one.
+      - name: Provide placeholder signing config
+        shell: bash
+        run: |
+          set -euo pipefail
+          gen_dir=src-tauri/crates/tauritavern/gen/android
+          keytool -genkeypair -v \
+            -keystore "${{ runner.temp }}/debug-placeholder.jks" \
+            -storetype JKS \
+            -storepass placeholder \
+            -keypass placeholder \
+            -alias placeholder \
+            -keyalg RSA -keysize 2048 -validity 1 \
+            -dname "CN=TauriTavern Fork Debug"
+          {
+            echo "keyAlias=placeholder"
+            echo "password=placeholder"
+            echo "storeFile=${{ runner.temp }}/debug-placeholder.jks"
+          } > "$gen_dir/keystore.properties"
+
+      - name: Build debug APK
+        env:
+          NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+        run: |
+          cd src-tauri/crates/tauritavern/gen/android
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Locate APK
+        id: apk
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk=$(find src-tauri/crates/tauritavern/gen/android -type f -name '*.apk' -path '*debug*' | head -n 1)
+          test -n "$apk" || { echo "No debug APK produced" >&2; exit 1; }
+          echo "path=$apk" >> "$GITHUB_OUTPUT"
+          ls -lh "$apk"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: TauriTavern-debug-apk
+          path: ${{ steps.apk.outputs.path }}
+          if-no-files-found: error
+          retention-days: 30
