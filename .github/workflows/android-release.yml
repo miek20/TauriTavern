@@ -1,8 +1,9 @@
-name: Android Release APK
+name: Fork Release (Android + Windows)
 
-# Personal fork release workflow: builds a signed arm64 release APK using the
-# ANDROID_KEY_* secrets and publishes it as a GitHub Release.
-# Derived from android-debug.yml and the mobile job in stable-release.yml.
+# Personal fork release workflow: builds a signed arm64 Android release APK
+# (using ANDROID_KEY_* secrets) and a Windows x64 NSIS setup installer in
+# parallel, verifies/hashes every asset, and publishes a GitHub Release plus
+# the Canary prerelease used by in-app updates.
 
 on:
   workflow_dispatch:
@@ -27,11 +28,11 @@ on:
       - 'fork-*'
 
 concurrency:
-  group: android-release-${{ github.ref }}
+  group: fork-release-${{ github.ref }}
   cancel-in-progress: false
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -39,9 +40,15 @@ env:
   TAURITAVERN_BUILD_REVISION: ${{ github.sha }}
 
 jobs:
-  android-release:
+  prepare:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+      prerelease: ${{ steps.release.outputs.prerelease }}
+      update_canary: ${{ steps.release.outputs.update_canary }}
+      version_code: ${{ steps.release.outputs.version_code }}
+      display_date: ${{ steps.release.outputs.display_date }}
+      upstream_tag: ${{ steps.release.outputs.upstream_tag }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -83,8 +90,14 @@ jobs:
           # Monotonic Android versionCode (> default 2005001 for 2.5.1, << int32 max).
           version_code=$(( $(date -u +%s) / 60 ))
           display_date=$(TZ=Asia/Shanghai date +'%Y.%m.%d')
-          config_path="$RUNNER_TEMP/tauritavern-android-release.json"
-          printf '{"bundle":{"android":{"versionCode":%s}}}\n' "$version_code" > "$config_path"
+
+          upstream_tag=
+          while IFS= read -r candidate; do
+            if [[ "$candidate" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              upstream_tag=$candidate
+              break
+            fi
+          done < <(git tag --merged HEAD --sort=-version:refname)
 
           {
             echo "tag=$tag"
@@ -92,8 +105,15 @@ jobs:
             echo "update_canary=$update_canary"
             echo "version_code=$version_code"
             echo "display_date=$display_date"
-            echo "config_path=$config_path"
+            echo "upstream_tag=$upstream_tag"
           } >> "$GITHUB_OUTPUT"
+
+  android:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
 
       - name: Install Android host dependencies
         run: |
@@ -152,6 +172,17 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
 
+      - name: Write Android versionCode override
+        id: android-config
+        shell: bash
+        env:
+          VERSION_CODE: ${{ needs.prepare.outputs.version_code }}
+        run: |
+          set -euo pipefail
+          config_path="$RUNNER_TEMP/tauritavern-android-release.json"
+          printf '{"bundle":{"android":{"versionCode":%s}}}\n' "$VERSION_CODE" > "$config_path"
+          echo "config_path=$config_path" >> "$GITHUB_OUTPUT"
+
       # Keep HTTP access enabled in release builds so the app can reach local or
       # self-hosted HTTP backends, matching upstream Android release builds.
       - name: Enable HTTP access for mobile bundle
@@ -190,20 +221,16 @@ jobs:
           projectPath: src-tauri/crates/tauritavern
           tauriScript: node ../../../scripts/tauri-app.mjs
           mobile: android
-          args: --apk --split-per-abi --target aarch64 --config ${{ steps.release.outputs.config_path }}
-          uploadWorkflowArtifacts: true
+          args: --apk --split-per-abi --target aarch64 --config ${{ steps.android-config.outputs.config_path }}
+          uploadWorkflowArtifacts: false
           uploadPlainBinary: true
           uploadUpdaterJson: false
           uploadUpdaterSignatures: false
-          workflowArtifactNamePattern: 'TauriTavern-${{ steps.release.outputs.tag }}-[platform]-[arch]-[bundle]'
 
-      - name: Verify APK signature and build release notes
-        id: package
+      - name: Verify APK signature and stage artifact
         shell: bash
         env:
-          RELEASE_TAG: ${{ steps.release.outputs.tag }}
-          VERSION_CODE: ${{ steps.release.outputs.version_code }}
-          DISPLAY_DATE: ${{ steps.release.outputs.display_date }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
         run: |
           set -euo pipefail
           apk_dir="src-tauri/crates/tauritavern/gen/android/app/build/outputs/apk"
@@ -224,22 +251,110 @@ jobs:
           test -n "$apksigner" && test -x "$apksigner"
           "$apksigner" verify --verbose --print-certs "${apks[0]}"
 
+          mkdir -p release-assets
           asset_name="TauriTavern-${RELEASE_TAG}-android-arm64-v8a.apk"
-          asset_path="$RUNNER_TEMP/$asset_name"
-          sha_path="${asset_path}.sha256"
-          cp "${apks[0]}" "$asset_path"
-          (cd "$RUNNER_TEMP" && sha256sum "$asset_name" > "${asset_name}.sha256")
-          apk_sha256=$(cut -d' ' -f1 "$sha_path")
-          ls -lh "$asset_path" "$sha_path"
+          cp "${apks[0]}" "release-assets/$asset_name"
+          (cd release-assets && sha256sum "$asset_name" > "${asset_name}.sha256")
+          ls -lh release-assets
 
-          upstream_tag=
-          while IFS= read -r candidate; do
-            if [[ "$candidate" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-              upstream_tag=$candidate
-              break
-            fi
-          done < <(git tag --merged HEAD --sort=-version:refname)
+      - name: Upload Android release asset
+        uses: actions/upload-artifact@v7
+        with:
+          name: fork-release-android
+          path: release-assets/*
+          if-no-files-found: error
 
+  windows:
+    needs: prepare
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "src-tauri -> target"
+          shared-key: windows-release
+
+      - uses: pnpm/setup@v2
+        with:
+          runtime: node@22
+          cache: true
+          install: false
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Build Windows NSIS installer
+        uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          projectPath: src-tauri/crates/tauritavern
+          tauriScript: node ../../../scripts/tauri-app.mjs
+          args: --bundles nsis
+          uploadWorkflowArtifacts: false
+          uploadUpdaterJson: false
+          uploadUpdaterSignatures: false
+
+      - name: Stage Windows release asset
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -euo pipefail
+          nsis_dir="src-tauri/target/release/bundle/nsis"
+          mapfile -t installers < <(
+            find "$nsis_dir" -maxdepth 1 -type f -name '*.exe' | sort
+          )
+          if [[ "${#installers[@]}" -ne 1 ]]; then
+            echo "Expected exactly one NSIS installer in $nsis_dir, found ${#installers[@]}:" >&2
+            printf '  %s\n' "${installers[@]}" >&2
+            exit 1
+          fi
+
+          mkdir -p release-assets
+          asset_name="TauriTavern-${RELEASE_TAG}-windows-x64-setup.exe"
+          cp "${installers[0]}" "release-assets/$asset_name"
+          (cd release-assets && sha256sum "$asset_name" > "${asset_name}.sha256")
+          ls -lh release-assets
+
+      - name: Upload Windows release asset
+        uses: actions/upload-artifact@v7
+        with:
+          name: fork-release-windows
+          path: release-assets/*
+          if-no-files-found: error
+
+  publish-release:
+    needs: [prepare, android, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: fork-release-*
+          merge-multiple: true
+          path: release-assets
+
+      - name: Build release notes
+        id: notes
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION_CODE: ${{ needs.prepare.outputs.version_code }}
+          DISPLAY_DATE: ${{ needs.prepare.outputs.display_date }}
+          UPSTREAM_TAG: ${{ needs.prepare.outputs.upstream_tag }}
+        run: |
+          set -euo pipefail
+          ls -lh release-assets
           notes_path="$RUNNER_TEMP/release-notes.md"
           {
             echo "## TauriTavern Fork ($RELEASE_TAG)"
@@ -247,41 +362,44 @@ jobs:
             echo "- **Date:** $DISPLAY_DATE"
             echo "- **Commit:** \`${GITHUB_SHA:0:12}\`"
             echo "- **Android versionCode:** \`$VERSION_CODE\`"
-            if [[ -n "$upstream_tag" ]]; then
-              echo "- **Upstream base:** \`$upstream_tag\`"
+            if [[ -n "$UPSTREAM_TAG" ]]; then
+              echo "- **Upstream base:** \`$UPSTREAM_TAG\`"
             fi
-            echo "- **Asset:** \`$asset_name\`"
-            echo "- **SHA-256:** \`$apk_sha256\`"
             echo
-            if [[ -n "$upstream_tag" ]]; then
-              echo "### Changes since \`$upstream_tag\`"
+            echo "### Assets"
+            echo
+            for sha_file in release-assets/*.sha256; do
+              sha=$(cut -d' ' -f1 "$sha_file")
+              name=$(basename "${sha_file%.sha256}")
+              echo "- \`$name\` (\`${sha}\`)"
+            done
+            echo
+            if [[ -n "$UPSTREAM_TAG" ]]; then
+              echo "### Changes since \`$UPSTREAM_TAG\`"
               echo
-              git log --no-merges --pretty=format:'- %s (`%h`)' "${upstream_tag}..HEAD" || true
+              git log --no-merges --pretty=format:'- %s (`%h`)' "${UPSTREAM_TAG}..HEAD" || true
               echo
             fi
           } > "$notes_path"
-
-          {
-            echo "asset_name=$asset_name"
-            echo "asset_path=$asset_path"
-            echo "sha_path=$sha_path"
-            echo "apk_sha256=$apk_sha256"
-            echo "notes_path=$notes_path"
-          } >> "$GITHUB_OUTPUT"
+          echo "notes_path=$notes_path" >> "$GITHUB_OUTPUT"
 
       - name: Publish GitHub Release
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_TAG: ${{ steps.release.outputs.tag }}
-          PRERELEASE: ${{ steps.release.outputs.prerelease }}
-          ASSET_PATH: ${{ steps.package.outputs.asset_path }}
-          SHA_PATH: ${{ steps.package.outputs.sha_path }}
-          NOTES_PATH: ${{ steps.package.outputs.notes_path }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+          PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+          NOTES_PATH: ${{ steps.notes.outputs.notes_path }}
         run: |
           set -euo pipefail
+          mapfile -t assets < <(find release-assets -maxdepth 1 -type f | sort)
+          if [[ "${#assets[@]}" -eq 0 ]]; then
+            echo "No release assets found to publish." >&2
+            exit 1
+          fi
+
           if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$RELEASE_TAG" "$ASSET_PATH" "$SHA_PATH" \
+            gh release upload "$RELEASE_TAG" "${assets[@]}" \
               --repo "$GITHUB_REPOSITORY" \
               --clobber
             gh release edit "$RELEASE_TAG" \
@@ -289,7 +407,7 @@ jobs:
               --notes-file "$NOTES_PATH"
           else
             args=(
-              release create "$RELEASE_TAG" "$ASSET_PATH" "$SHA_PATH"
+              release create "$RELEASE_TAG" "${assets[@]}"
               --repo "$GITHUB_REPOSITORY"
               --title "TauriTavern Fork $RELEASE_TAG"
               --notes-file "$NOTES_PATH"
@@ -306,35 +424,53 @@ jobs:
       # Keep the Canary prerelease and tag aligned with the latest fork build so
       # in-app update checks (github_update_repository.rs) resolve cleanly.
       # Assets are uploaded before moving the tag so clients never see a new SHA
-      # without a downloadable APK.
+      # without downloadable assets.
       - name: Update Canary release for in-app updater
-        if: ${{ steps.release.outputs.update_canary == 'true' }}
+        if: ${{ needs.prepare.outputs.update_canary == 'true' }}
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_TAG: ${{ steps.release.outputs.tag }}
-          DISPLAY_DATE: ${{ steps.release.outputs.display_date }}
-          VERSION_CODE: ${{ steps.release.outputs.version_code }}
-          ASSET_PATH: ${{ steps.package.outputs.asset_path }}
-          APK_SHA256: ${{ steps.package.outputs.apk_sha256 }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+          DISPLAY_DATE: ${{ needs.prepare.outputs.display_date }}
+          VERSION_CODE: ${{ needs.prepare.outputs.version_code }}
         run: |
           set -euo pipefail
-          canary_apk_name="TauriTavern-canary-android-arm64-v8a.apk"
-          canary_apk="$RUNNER_TEMP/$canary_apk_name"
-          canary_sha="$RUNNER_TEMP/${canary_apk_name}.sha256"
-          cp "$ASSET_PATH" "$canary_apk"
-          printf '%s  %s\n' "$APK_SHA256" "$canary_apk_name" > "$canary_sha"
+          canary_dir="$RUNNER_TEMP/canary-assets"
+          mkdir -p "$canary_dir"
+
+          android_src="release-assets/TauriTavern-${RELEASE_TAG}-android-arm64-v8a.apk"
+          windows_src="release-assets/TauriTavern-${RELEASE_TAG}-windows-x64-setup.exe"
+          android_dst="TauriTavern-canary-android-arm64-v8a.apk"
+          windows_dst="TauriTavern-canary-windows-x64-setup.exe"
+
+          cp "$android_src" "$canary_dir/$android_dst"
+          cp "$windows_src" "$canary_dir/$windows_dst"
+          (
+            cd "$canary_dir"
+            sha256sum "$android_dst" > "${android_dst}.sha256"
+            sha256sum "$windows_dst" > "${windows_dst}.sha256"
+          )
 
           canary_notes="$RUNNER_TEMP/canary-release-notes.md"
           {
             echo "Built from \`$RELEASE_TAG\` (\`${GITHUB_SHA:0:12}\`, Android versionCode \`$VERSION_CODE\`)."
             echo
-            echo "- **Asset:** \`$canary_apk_name\`"
-            echo "- **SHA-256:** \`$APK_SHA256\`"
+            for sha_file in "$canary_dir"/*.sha256; do
+              sha=$(cut -d' ' -f1 "$sha_file")
+              name=$(basename "${sha_file%.sha256}")
+              echo "- \`$name\` (\`${sha}\`)"
+            done
           } > "$canary_notes"
 
+          assets=(
+            "$canary_dir/$android_dst"
+            "$canary_dir/${android_dst}.sha256"
+            "$canary_dir/$windows_dst"
+            "$canary_dir/${windows_dst}.sha256"
+          )
+
           if gh release view Canary --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload Canary "$canary_apk" "$canary_sha" \
+            gh release upload Canary "${assets[@]}" \
               --repo "$GITHUB_REPOSITORY" \
               --clobber
             gh release edit Canary \
@@ -345,7 +481,7 @@ jobs:
             git tag -f Canary "$GITHUB_SHA"
             git push -f origin refs/tags/Canary
           else
-            gh release create Canary "$canary_apk" "$canary_sha" \
+            gh release create Canary "${assets[@]}" \
               --repo "$GITHUB_REPOSITORY" \
               --target "$GITHUB_SHA" \
               --prerelease \

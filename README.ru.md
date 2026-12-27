@@ -155,7 +155,7 @@ TauriTavern переносит [SillyTavern](https://github.com/SillyTavern/Sill
 
 ## Изменения форка (`miek20/TauriTavern`)
 
-- 📦 **Релизы Android (`release` APK)**: [android-release.yml](.github/workflows/android-release.yml) собирает подписанный `arm64-v8a` APK с оптимизациями (`opt-level = "s"`, `lto`, `strip`, R8, сжатие `.so`), проверяет подпись через `apksigner verify`, прикладывает `.sha256` и публикует релиз + prerelease `Canary` в [GitHub Releases](https://github.com/miek20/TauriTavern/releases).
+- 📦 **Релизы Android + Windows**: [android-release.yml](.github/workflows/android-release.yml) параллельно собирает подписанный `arm64-v8a` Android release APK (с проверкой подписи через `apksigner verify`) и Windows `x64` NSIS-установщик, прикладывает `.sha256` и публикует релиз + prerelease `Canary` в [GitHub Releases](https://github.com/miek20/TauriTavern/releases).
 - 🔄 **Обновления внутри приложения**: проверка обновлений и ссылки в панели версий переведены на `miek20/TauriTavern`.
 - 🎨 **Совместимость с темами перекомпоновки UI (например, Guinevere UI Extension)**:
   - `.closedDrawer` ограничен контейнером `#top-settings-holder`, чтобы панели, перенесённые темой, не схлопывались;
