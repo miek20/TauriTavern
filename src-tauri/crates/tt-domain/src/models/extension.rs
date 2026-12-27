@@ -77,6 +77,29 @@ pub struct ExtensionUpdateResult {
     pub remote_url: String,
 }
 
+/// A theme folder discovered for Guinevere UI Extension.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GuinevereThemeEntry {
+    pub id: String,
+    pub name: String,
+}
+
+/// Response payload matching Guinevere's theme installer `/themes` endpoint.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GuinevereThemeCatalog {
+    pub themes: Vec<GuinevereThemeEntry>,
+    #[serde(rename = "canImport")]
+    pub can_import: bool,
+    pub reason: String,
+}
+
+/// Response payload matching Guinevere's theme installer `/install` endpoint.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GuinevereThemeInstallResult {
+    pub id: String,
+    pub name: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GitRemote {
     url: Url,

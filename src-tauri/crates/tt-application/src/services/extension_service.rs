@@ -4,7 +4,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use tt_domain::models::extension::{
     Extension, ExtensionBranch, ExtensionInstallResult, ExtensionUpdateResult, ExtensionVersion,
-    GitRemote,
+    GitRemote, GuinevereThemeCatalog, GuinevereThemeInstallResult,
 };
 use tt_ports::repositories::extension_repository::ExtensionRepository;
 
@@ -141,6 +141,27 @@ impl ExtensionService {
             .map_err(Into::into)
     }
 
+    pub async fn list_guinevere_themes(&self) -> Result<GuinevereThemeCatalog, ApplicationError> {
+        tracing::debug!("Listing Guinevere theme packs");
+        self.extension_repository
+            .list_guinevere_themes()
+            .await
+            .map_err(Into::into)
+    }
+
+    pub async fn install_guinevere_theme(
+        &self,
+        file_name: &str,
+        zip_bytes: Vec<u8>,
+    ) -> Result<GuinevereThemeInstallResult, ApplicationError> {
+        tracing::debug!("Installing Guinevere theme pack: {}", file_name);
+        let _permit = self.try_mutation_permit()?;
+        self.extension_repository
+            .install_guinevere_theme(file_name, zip_bytes)
+            .await
+            .map_err(Into::into)
+    }
+
     fn try_mutation_permit(&self) -> Result<OwnedSemaphorePermit, ApplicationError> {
         self.local_mutation_gate
             .clone()
@@ -230,6 +251,22 @@ mod tests {
             _source: &str,
             _destination: &str,
         ) -> Result<(), DomainError> {
+            unreachable!()
+        }
+
+        async fn list_guinevere_themes(&self) -> Result<GuinevereThemeCatalog, DomainError> {
+            Ok(GuinevereThemeCatalog {
+                themes: Vec::new(),
+                can_import: false,
+                reason: String::new(),
+            })
+        }
+
+        async fn install_guinevere_theme(
+            &self,
+            _file_name: &str,
+            _zip_bytes: Vec<u8>,
+        ) -> Result<GuinevereThemeInstallResult, DomainError> {
             unreachable!()
         }
     }

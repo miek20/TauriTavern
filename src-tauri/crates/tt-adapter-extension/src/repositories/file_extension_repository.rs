@@ -6,7 +6,7 @@ use tt_adapter_http::HttpClientPool;
 use tt_domain::errors::DomainError;
 use tt_domain::models::extension::{
     Extension, ExtensionBranch, ExtensionInstallResult, ExtensionUpdateResult, ExtensionVersion,
-    GitRemote,
+    GitRemote, GuinevereThemeCatalog, GuinevereThemeInstallResult,
 };
 use tt_ports::repositories::extension_repository::ExtensionRepository;
 
@@ -17,6 +17,7 @@ mod discovery;
 mod git_http;
 mod git_remote;
 mod git_worktree;
+mod guinevere_themes;
 mod install;
 mod move_op;
 mod source_store;
@@ -221,6 +222,18 @@ impl ExtensionRepository for FileExtensionRepository {
         destination: &str,
     ) -> Result<(), DomainError> {
         move_op::move_extension(self, extension_name, source, destination).await
+    }
+
+    async fn list_guinevere_themes(&self) -> Result<GuinevereThemeCatalog, DomainError> {
+        guinevere_themes::list_guinevere_themes(self).await
+    }
+
+    async fn install_guinevere_theme(
+        &self,
+        file_name: &str,
+        zip_bytes: Vec<u8>,
+    ) -> Result<GuinevereThemeInstallResult, DomainError> {
+        guinevere_themes::install_guinevere_theme(self, file_name, zip_bytes).await
     }
 }
 

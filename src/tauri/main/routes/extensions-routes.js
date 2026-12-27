@@ -1,3 +1,4 @@
+import { commandErrorResponse } from '../../../scripts/util/command-error-utils.js';
 import { getSillyTavernLocale } from '../adapters/st/sillytavern-i18n.js';
 
 function parseJobId(value) {
@@ -141,5 +142,28 @@ export function registerExtensionRoutes(router, context, { jsonResponse }) {
             global: Boolean(body?.global),
         });
         return new Response(null, { status: 204 });
+    });
+
+    router.get('/api/plugins/guinevere-theme-installer/themes', async () => {
+        try {
+            const catalog = await context.safeInvoke('list_guinevere_themes');
+            return jsonResponse(catalog);
+        } catch (error) {
+            const resolved = commandErrorResponse(error);
+            return jsonResponse({ error: resolved.body }, resolved.status);
+        }
+    });
+
+    router.post('/api/plugins/guinevere-theme-installer/install', async ({ body }) => {
+        try {
+            const result = await context.safeInvoke('install_guinevere_theme', {
+                name: typeof body?.name === 'string' ? body.name : '',
+                data: typeof body?.data === 'string' ? body.data : '',
+            });
+            return jsonResponse(result);
+        } catch (error) {
+            const resolved = commandErrorResponse(error);
+            return jsonResponse({ error: resolved.body }, resolved.status);
+        }
     });
 }

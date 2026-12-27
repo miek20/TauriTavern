@@ -153,6 +153,15 @@ TauriTavern переносит [SillyTavern](https://github.com/SillyTavern/Sill
 
 > Примечание: TauriTavern — независимо поддерживаемый проект с открытым исходным кодом, а не официальный клиент SillyTavern. Он распространяется бесплатно по лицензии AGPL-3.0. Перед использованием ознакомьтесь с условиями лицензии.
 
+## Изменения форка (`miek20/TauriTavern`)
+
+- 📦 **Релизы Android (`release` APK)**: [android-release.yml](.github/workflows/android-release.yml) собирает подписанный `arm64-v8a` APK с оптимизациями (`opt-level = "s"`, `lto`, `strip`, R8, сжатие `.so`), проверяет подпись через `apksigner verify`, прикладывает `.sha256` и публикует релиз + prerelease `Canary` в [GitHub Releases](https://github.com/miek20/TauriTavern/releases).
+- 🔄 **Обновления внутри приложения**: проверка обновлений и ссылки в панели версий переведены на `miek20/TauriTavern`.
+- 🎨 **Совместимость с темами перекомпоновки UI (например, Guinevere UI Extension)**:
+  - `.closedDrawer` ограничен контейнером `#top-settings-holder`, чтобы панели, перенесённые темой, не схлопывались;
+  - `top-settings-panel-parking.js` не паркует и не удаляет панели, если тема перенесла их из исходного места.
+- 🗂️ **Импорт ZIP-тем Guinevere без Node.js**: реализованы маршруты `/api/plugins/guinevere-theme-installer/themes` и `/api/plugins/guinevere-theme-installer/install` на стороне Rust (`tt-adapter-extension`) с проверками безопасности и лимитов, поэтому кнопка **Import Theme ZIP** работает на Android и десктопе.
+
 ## Основные возможности
 
 - 🖥️ **Пять нативных платформ**: Windows, macOS, Linux, Android и iOS с единым пользовательским интерфейсом; нативная поддержка HarmonyOS пока в бета-версии

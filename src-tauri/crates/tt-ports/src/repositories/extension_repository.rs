@@ -3,7 +3,7 @@ use async_trait::async_trait;
 use tt_domain::errors::DomainError;
 use tt_domain::models::extension::{
     Extension, ExtensionBranch, ExtensionInstallResult, ExtensionUpdateResult, ExtensionVersion,
-    GitRemote,
+    GitRemote, GuinevereThemeCatalog, GuinevereThemeInstallResult,
 };
 
 #[async_trait]
@@ -58,4 +58,14 @@ pub trait ExtensionRepository: Send + Sync {
         source: &str,
         destination: &str,
     ) -> Result<(), DomainError>;
+
+    /// List theme folders available to Guinevere UI Extension.
+    async fn list_guinevere_themes(&self) -> Result<GuinevereThemeCatalog, DomainError>;
+
+    /// Validate and install a Guinevere theme pack ZIP into the user's extension directory.
+    async fn install_guinevere_theme(
+        &self,
+        file_name: &str,
+        zip_bytes: Vec<u8>,
+    ) -> Result<GuinevereThemeInstallResult, DomainError>;
 }

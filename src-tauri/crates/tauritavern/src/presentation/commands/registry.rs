@@ -222,6 +222,8 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         super::extension_commands::get_extension_branches,
         super::extension_commands::switch_extension_branch,
         super::extension_commands::move_extension,
+        super::extension_commands::list_guinevere_themes,
+        super::extension_commands::install_guinevere_theme,
         super::lan_sync_commands::lan_sync_get_status,
         super::lan_sync_commands::lan_sync_start_server,
         super::lan_sync_commands::lan_sync_stop_server,

@@ -20,6 +20,7 @@ tt-domain = { path = "../tt-domain" }
 tt-ports = { path = "../tt-ports" }
 url = { workspace = true }
 uuid = { workspace = true }
+zip = { version = "9.8.2", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [dev-dependencies]
 tempfile = { workspace = true }
